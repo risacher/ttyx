@@ -163,7 +163,7 @@ h1 {
   border-top: #e15729 solid 10px;
 }
 
-#open, #lights, #test{
+#open, #lights, #fullscreen {
   font: 20px/1.5 sans-serif;
   position: fixed;
   right: 0;
@@ -189,26 +189,19 @@ h1 {
   background: #555;
 }
 
-#lights {
-  font-size: 18px;
-  height: 46px;
-  top: 60px;
-  background: #555;
-}
-
-#test {
+#fullscreen {
   font-size: 18px;
   height: 46px;
   top: 106px;
   background: #555;
 }
 
-#open:hover, #lights:hover, #test:hover {
+#open:hover, #lights:hover, #fullscreen:hover {
   color: slategrey;
   background: white;
 }
 
-#open:active, #lights:active, #test:active {
+#open:active, #lights:active, #fullscreen:active {
   color: orange;
 }
 
