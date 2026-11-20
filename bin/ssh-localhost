@@ -1,7 +1,93 @@
 #!/bin/bash
-/usr/bin/hostname
-echo -n "Login: "
-read username
-sanitized_username="${username//[^A-Za-z0-9]/}"
-exec /usr/bin/ssh -e none ${sanitized_username}@localhost
+#
+# ssh-localhost: login front-end for ttyx.
+#
+# Prompts for a username and hands authentication to the local sshd, so
+# that the ttyx process itself never needs privilege.  Because this script
+# runs as the ttyx user, it must make sure that none of *that* user's
+# credentials (keys, agent, control sockets, ssh_config) can be used to
+# log in on someone else's behalf -- only the target user's password /
+# keyboard-interactive auth is allowed.
+#
+# Arguments (optional, supplied by bin/ttyx-server.js shellArgs):
+#   $1  ttyx session id
+#   $2  client X-Forwarded-For (sshd only ever sees 127.0.0.1)
 
+set -u
+umask 077
+PATH=/usr/bin:/bin
+
+session_id="${1:-unknown}"
+client_addr="${2:-unknown}"
+# never let client-controlled strings inject anything into the log
+session_id="${session_id//[^A-Za-z0-9._:-]/_}"
+client_addr="${client_addr//[^A-Za-z0-9.,:\[\] -]/_}"
+
+ttyx_dir="${TTYX_PATH:-$HOME/.ttyx}"
+known_hosts="$ttyx_dir/localhost_known_hosts"
+
+log() {
+    logger -t ttyx -p auth.info -- "$*" 2>/dev/null || true
+}
+
+fail() {
+    echo "$1" >&2
+    log "rejected: $1 session=$session_id client=$client_addr"
+    sleep 3          # slow down scripted guessing
+    exit 1
+}
+
+hostname
+
+# Short timeout so idle/abusive tabs don't hang around.
+IFS= read -r -t 60 -p "Login: " username || fail "Login timed out."
+
+# Validate rather than silently rewrite.  Must not start with '-', so it can
+# never be parsed as an ssh option.
+[[ "$username" =~ ^[a-z_][a-z0-9_.-]{0,31}$ ]] || fail "Invalid username."
+[[ "$username" == root ]] && fail "Root login is not permitted."
+
+# Pin the host key to this machine's actual keys instead of trusting on
+# first use (a web user should never see a host-key prompt).
+mkdir -p "$ttyx_dir" || fail "Cannot create $ttyx_dir."
+tmp=$(mktemp "$known_hosts.XXXXXX") || fail "Cannot write known_hosts."
+awk '{ print "localhost", $1, $2 }' /etc/ssh/ssh_host_*_key.pub > "$tmp" \
+    && mv -f "$tmp" "$known_hosts" \
+    || { rm -f "$tmp"; fail "Cannot read local host keys."; }
+
+log "login attempt user=$username session=$session_id client=$client_addr"
+
+# Clean environment: drops SSH_AUTH_SOCK, SSH_ASKPASS, LD_*, etc.
+exec env -i \
+    HOME="$HOME" \
+    TERM="${TERM:-xterm-256color}" \
+    LANG="${LANG:-C.UTF-8}" \
+    PATH="$PATH" \
+    /usr/bin/ssh \
+    -F /dev/null \
+    -e none \
+    -t \
+    -o HostKeyAlias=localhost \
+    -o UserKnownHostsFile="$known_hosts" \
+    -o GlobalKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=yes \
+    -o CheckHostIP=no \
+    -o UpdateHostKeys=no \
+    -o PreferredAuthentications=keyboard-interactive,password \
+    -o PubkeyAuthentication=no \
+    -o HostbasedAuthentication=no \
+    -o GSSAPIAuthentication=no \
+    -o IdentitiesOnly=yes \
+    -o IdentityFile=none \
+    -o IdentityAgent=none \
+    -o ControlMaster=no \
+    -o ControlPath=none \
+    -o ForwardAgent=no \
+    -o ForwardX11=no \
+    -o ClearAllForwardings=yes \
+    -o PermitLocalCommand=no \
+    -o NumberOfPasswordPrompts=3 \
+    -o ConnectTimeout=10 \
+    -o ServerAliveInterval=60 \
+    -l "$username" \
+    -- 127.0.0.1
