@@ -17,6 +17,15 @@ set -u
 umask 077
 PATH=/usr/bin:/bin
 
+# If anything fails before we exec ssh, keep the message on screen long
+# enough to read -- otherwise the ttyx tab closes instantly.
+trap 'rc=$?; if [ $rc -ne 0 ]; then echo "ssh-localhost: exited with status $rc" >&2; sleep 15; fi' EXIT
+
+# ttyx spawns us with an empty environment by default (conf.shellEnv = []),
+# so HOME may be unset; derive it from the passwd database.
+HOME="${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}"
+[ -n "$HOME" ] || { echo "Cannot determine home directory." >&2; exit 1; }
+
 session_id="${1:-unknown}"
 client_addr="${2:-unknown}"
 # never let client-controlled strings inject anything into the log
@@ -33,6 +42,7 @@ log() {
 fail() {
     echo "$1" >&2
     log "rejected: $1 session=$session_id client=$client_addr"
+    trap - EXIT      # expected rejection; message already shown
     sleep 3          # slow down scripted guessing
     exit 1
 }
@@ -57,8 +67,19 @@ awk '{ print "localhost", $1, $2 }' /etc/ssh/ssh_host_*_key.pub > "$tmp" \
 
 log "login attempt user=$username session=$session_id client=$client_addr"
 
+# sshd only ever sees 127.0.0.1, so it can't attribute failures to the real
+# client.  Run ssh as a child (not exec) and log the outcome ourselves, with
+# the client address, for fail2ban (see contrib/fail2ban/).  LocalCommand
+# runs only after the server has accepted authentication, so a missing
+# marker means the login failed.
+okdir=$(mktemp -d) || fail "Cannot create temp dir."
+marker="$okdir/ok"
+trap 'rm -rf "$okdir"' EXIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
 # Clean environment: drops SSH_AUTH_SOCK, SSH_ASKPASS, LD_*, etc.
-exec env -i \
+env -i \
     HOME="$HOME" \
     TERM="${TERM:-xterm-256color}" \
     LANG="${LANG:-C.UTF-8}" \
@@ -85,9 +106,23 @@ exec env -i \
     -o ForwardAgent=no \
     -o ForwardX11=no \
     -o ClearAllForwardings=yes \
-    -o PermitLocalCommand=no \
-    -o NumberOfPasswordPrompts=3 \
+    -o PermitLocalCommand=yes \
+    -o LocalCommand="touch '$marker'" \
+    -o NumberOfPasswordPrompts=1 \
     -o ConnectTimeout=10 \
     -o ServerAliveInterval=60 \
     -l "$username" \
     -- 127.0.0.1
+rc=$?
+
+if [ -e "$marker" ]; then
+    log "session closed user=$username session=$session_id client=$client_addr rc=$rc"
+    exit 0
+fi
+
+# fail2ban matches this line -- keep the format in sync with
+# contrib/fail2ban/filter.d/ttyx.conf.
+log "auth failure user=$username session=$session_id client=$client_addr rc=$rc"
+echo "Login failed." >&2
+sleep 3
+exit 1

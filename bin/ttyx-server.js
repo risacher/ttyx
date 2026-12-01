@@ -8,15 +8,36 @@
 
 process.title = 'ttyx';
 
+var net = require('net');
 var ttyx = require('../');
 
 var conf = ttyx.config.readConfig()
 
+// Peers allowed to tell us the real client address via X-Forwarded-For
+// (i.e. the reverse proxy).  Override with "trustedProxies" in config.json.
+var trustedProxies = conf.trustedProxies || ['127.0.0.1', '::1'];
+
+function normalizeIP(addr) {
+    addr = String(addr || '').trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '');
+    return net.isIP(addr) ? addr : null;
+}
+
+// The real client address, as far as we can trust it.  This ends up in the
+// ttyx auth log that fail2ban watches, so it must not be client-forgeable.
+function clientAddress(req) {
+    var peer = normalizeIP(req.address);
+    if (!peer) return 'unknown';
+    if (trustedProxies.indexOf(peer) === -1) return peer;
+    // The proxy sets the header to the address it saw; if it ever appends
+    // instead, the rightmost entry is still the one it added.
+    var xff = String(req.headers['x-forwarded-for'] || '').split(',').pop();
+    return normalizeIP(xff) || peer;
+}
+
 conf.shellArgs = function(session) {
-    console.log ('session id', session.id);
-//    console.log ('session headers:', session.req.headers);
-    var xff = session.req.headers['x-forwarded-for'] || "no xff header";
-    return [session.id, xff]; //session.req.headers['x-args'].split(' ');
+    var client = clientAddress(session.req);
+    console.log('session id', session.id, 'client', client);
+    return [session.id, client];
 };
 
 

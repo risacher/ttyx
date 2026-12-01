@@ -5,6 +5,7 @@
     "sessionTimeout": 600000,
     "syncSession": true,
     "hostname": "0.0.0.0",
+    "trustedProxies": ["127.0.0.1", "::1"],
     "term": {
 	"termName": "xterm-256color",
         "fontSize": 12,
