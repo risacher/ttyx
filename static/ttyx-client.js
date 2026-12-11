@@ -359,7 +359,8 @@
     });
     
     on(el, 'mousedown', function(ev) {
-      if (ev.target !== el && ev.target !== bar) return;
+      if (ev.target !== el && ev.target !== bar
+          && !self.title.contains(ev.target)) return;
       
       self.focus();
       
