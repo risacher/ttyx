@@ -562,6 +562,9 @@
           self.destroy();
         } else {
           self.focus();
+          // Raise the window too; self is now win.focused, so this
+          // restacks without switching back to the previous tab.
+          self.window.focus();
         }
         return cancel(ev);
       });
