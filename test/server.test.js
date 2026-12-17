@@ -81,8 +81,7 @@ function create(sock, cols = 80, rows = 24) {
 
 // Round trip through the server: 'process' replies via callback, and
 // socket.io handles a client's events in order, so once this resolves
-// every earlier event from `sock` has been processed. `id` must name a
-// live term: for an unknown id the server never calls back.
+// every earlier event from `sock` has been processed.
 function roundTrip(sock, id) {
   return new Promise((resolve) => sock.emit('process', id, resolve));
 }
@@ -229,11 +228,6 @@ test('reconnecting with the same tid resumes the session', async (t) => {
   const got = waitForOutput(sock, id, 'still here');
   sock.emit('data', id, 'still here\n');
   await got;
-
-  // Session.sync() resizes each term again 30ms after a resume. Let it
-  // run before cleanup destroys the term: resizing a destroyed pty
-  // throws EBADF from a timer, which would crash a real server too.
-  await sleep(100);
 });
 
 test('sessionTimeout destroys the terms of an abandoned session', async (t) => {
@@ -289,4 +283,155 @@ test('closing one term ends its shell while another term is open', {
   if (!exited) process.kill(pidA, 'SIGKILL'); // don't leave it behind
   assert.ok(exited, `shell ${pidA} should have exited`);
   assert.ok(isAlive(pidB), 'the other shell is untouched');
+});
+
+// ─── Hostile clients ─────────────────────────────────────────────────────────
+//
+// An exception in a socket handler is uncaught and kills the server, along
+// with everyone's terminals. In here it fails the test run instead.
+
+// After the hostile input, a second client must still get a working term.
+async function assertStillServing(t, port) {
+  await sleep(100); // let timers and async callbacks fire
+  const sock = await connect(t, port, 'bystander');
+  const { id } = await create(sock);
+  const got = waitForOutput(sock, id, 'still up');
+  sock.emit('data', id, 'still up\n');
+  await got;
+}
+
+// Open a socket.io connection by hand, for queries the client library
+// can't produce.
+function rawConnect(t, port, query) {
+  const ws = new WebSocket( // global since Node 22
+    `ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket&${query}`);
+  t.after(() => ws.close());
+  return new Promise((resolve, reject) => {
+    ws.onerror = () => reject(new Error('websocket error'));
+    ws.onmessage = ({ data }) => {
+      if (data[0] === '0') ws.send('40');          // engine.io open
+      else if (data.startsWith('40')) resolve(ws); // socket.io connected
+    };
+  });
+}
+
+const BAD_TIDS = {
+  'repeated': 'tid=a&tid=b',
+  // Computed key: a plain '__proto__' would set the prototype instead.
+  ['__proto__']: 'tid=__proto__',
+  'empty': 'tid=',
+  'too long': `tid=${'a'.repeat(33)}`,
+  'control characters': 'tid=a%0Ab%1B',
+  'missing': 'x=1',
+};
+
+for (const [name, query] of Object.entries(BAD_TIDS)) {
+  test(`bad tid (${name}) gets a random session id`, async (t) => {
+    const { server, port } = await startServer(t, { syncSession: true });
+    await rawConnect(t, port, query);
+    const ids = Object.keys(server.sessions);
+    assert.equal(ids.length, 1);
+    assert.match(ids[0], /^[0-9a-f]{32}$/);
+    await assertStillServing(t, port);
+  });
+}
+
+// Each gets a connected socket and the id of a live term.
+const HOSTILE = {
+  'create without ack': (s) => s.emit('create', 80, 24),
+  'create with non-function ack': (s) => s.emit('create', 80, 24, 'x'),
+  'create with bad sizes': (s) => s.emit('create', 'x', { a: 1 }, () => {}),
+  'resize with strings': (s, id) => s.emit('resize', id, 'x', 'y'),
+  'resize with zero, negative and huge sizes': (s, id) => {
+    s.emit('resize', id, 0, 0);
+    s.emit('resize', id, -5, 1e308);
+    s.emit('resize', id, null);
+  },
+  'process without ack': (s, id) => s.emit('process', id),
+  'request paste': (s) => {
+    s.emit('request paste');
+    s.emit('request paste', () => {});
+  },
+  'data that is not a string': (s, id) => {
+    for (const d of [null, undefined, 1, {}, [], Buffer.from('x')]) {
+      s.emit('data', id, d);
+    }
+  },
+  'ids that name Object.prototype members': (s) => {
+    for (const id of ['constructor', '__proto__', 'toString']) {
+      s.emit('data', id, 'x');
+      s.emit('resize', id, 80, 24);
+      s.emit('process', id, () => {});
+      s.emit('kill', id);
+    }
+  },
+  'ids that are not strings': (s) => {
+    for (const id of [null, undefined, 1, [], { toString: 1, valueOf: 1 }]) {
+      s.emit('data', id, 'x');
+      s.emit('resize', id, 80, 24);
+      s.emit('process', id, () => {});
+      s.emit('kill', id);
+    }
+  },
+  'an error event': (s) => s.emit('error', 'x'),
+};
+
+for (const [name, attack] of Object.entries(HOSTILE)) {
+  test(`server survives ${name}`, async (t) => {
+    const { port } = await startServer(t);
+    const sock = await connect(t, port, 'hostile');
+    const { id } = await create(sock);
+    attack(sock, id);
+    await assertStillServing(t, port);
+  });
+}
+
+test('server survives a term closing right after a resume', async (t) => {
+  const { port } = await startServer(t, { syncSession: true });
+  const first = await connect(t, port, 'race');
+  const { id } = await create(first);
+  // Session.sync() has a resize pending for 30ms after this.
+  const second = await connect(t, port, 'race');
+  second.emit('kill', id);
+  await assertStillServing(t, port);
+});
+
+test('a shell that cannot be spawned is reported to the client', async (t) => {
+  const { port } = await startServer(t, {
+    shellArgs: () => { throw new Error('boom'); },
+  });
+  const sock = await connect(t, port, 'nospawn');
+  await assert.rejects(create(sock), /Could not create terminal/);
+});
+
+test('sizes are clamped to 1..1000', async (t) => {
+  const { server, port } = await startServer(t);
+  const sock = await connect(t, port, 'clamp');
+  const { id } = await create(sock, 99999, 0);
+  const term = serverTerm(server, 'clamp', id);
+  assert.deepEqual([term.cols, term.rows], [1000, 1]);
+
+  sock.emit('resize', id, 100.7, 5000);
+  await roundTrip(sock, id);
+  assert.deepEqual([term.cols, term.rows], [100, 1000]);
+});
+
+test('process replies with an error for an unknown term', async (t) => {
+  const { port } = await startServer(t);
+  const sock = await connect(t, port, 'unknown');
+  const err = await roundTrip(sock, 'nosuchterm');
+  assert.ok(err.error);
+});
+
+test('limitGlobal counts terms across sessions and frees them', async (t) => {
+  const { server, port } = await startServer(t, { limitGlobal: 2 });
+  const a = await connect(t, port, 'one');
+  const b = await connect(t, port, 'two');
+  const { id } = await create(a);
+  await create(b);
+  await assert.rejects(create(b), /Terminal limit/);
+
+  a.emit('kill', id);
+  assert.ok(await waitUntil(() => server.termCount === 1));
+  await create(b);
 });
