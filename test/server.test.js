@@ -5,6 +5,7 @@
 // bin/ssh-localhost.
 
 const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -163,6 +164,18 @@ test('create spawns a pty and echoes data back', async (t) => {
   const got = waitForOutput(sock, res.id, 'hello ttyx');
   sock.emit('data', res.id, 'hello ttyx\n');
   await got;
+});
+
+test('bin/ssh-localhost shows its login prompt', async (t) => {
+  const { port } = await startServer(t, {
+    shell: path.join(__dirname, '../bin/ssh-localhost'),
+    shellArgs: ['test', '127.0.0.1'],
+  });
+  const sock = await connect(t, port, 'login');
+  // The prompt can arrive before the reply to 'create'.
+  const prompt = waitForEvent(sock, 'data', (id, data) => data.includes('Login: '));
+  await create(sock);
+  await prompt;
 });
 
 test('resize updates the pty size', async (t) => {
@@ -326,6 +339,11 @@ test('a shell gets no handles on other terminals', {
   const isCat = () => fs.readFileSync(`/proc/${pid}/comm`, 'utf8') === 'cat\n';
   assert.ok(await waitUntil(isCat), 'the shell starts, with its own pid');
   assert.deepEqual(fs.readdirSync(`/proc/${pid}/fd`), ['0', '1', '2']);
+  // And stdio, stderr included, must still be its own terminal.
+  for (const fd of [0, 1, 2]) {
+    assert.equal(fs.readlinkSync(`/proc/${pid}/fd/${fd}`),
+      serverTerm(server, 'fds', id)._pty);
+  }
 });
 
 // ─── Hostile clients ─────────────────────────────────────────────────────────
