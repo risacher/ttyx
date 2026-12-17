@@ -316,7 +316,6 @@ function rawConnect(t, port, query) {
 }
 
 const BAD_TIDS = {
-  'repeated': 'tid=a&tid=b',
   // Computed key: a plain '__proto__' would set the prototype instead.
   ['__proto__']: 'tid=__proto__',
   'empty': 'tid=',
@@ -324,6 +323,17 @@ const BAD_TIDS = {
   'control characters': 'tid=a%0Ab%1B',
   'missing': 'x=1',
 };
+
+// engine.io before 6.6.13 parsed this into an array; later ones keep the
+// last value. Either way the session id must end up a safe string.
+test('a repeated tid is harmless', async (t) => {
+  const { server, port } = await startServer(t, { syncSession: true });
+  await rawConnect(t, port, 'tid=a&tid=b');
+  const ids = Object.keys(server.sessions);
+  assert.equal(ids.length, 1);
+  assert.match(ids[0], /^(b|[0-9a-f]{32})$/);
+  await assertStillServing(t, port);
+});
 
 for (const [name, query] of Object.entries(BAD_TIDS)) {
   test(`bad tid (${name}) gets a random session id`, async (t) => {
