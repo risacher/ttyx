@@ -63,7 +63,11 @@
   ttyx.windows;
   ttyx.terms;
   ttyx.elements;
-  ttyx.sid = Math.random().toString(36).replace(/[^a-z]+/g, '');
+  // Knowing the sid is enough to resume this session's logged-in terminals,
+  // so it has to be unguessable.  The server accepts 1-32 letters a-z.
+  ttyx.sid = Array.from(crypto.getRandomValues(new Uint8Array(26)), function(b) {
+    return String.fromCharCode(97 + b % 26);
+  }).join('');
 
   // Keys that browsers normally reserve but emacs/terminal apps need.
   // Keyboard Lock takes bare KeyboardEvent.code values (no modifiers);
