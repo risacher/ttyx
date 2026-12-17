@@ -26,7 +26,7 @@ node --test-name-pattern='resumes' test/server.test.js # one test
 
 `test/server.test.js` runs a real `Server` on a random port, drives it with `socket.io-client`, and uses `/bin/sh -c 'exec cat'` as the shell instead of `ssh-localhost`. Tests with a `todo` option document known bugs: they run and report but don't fail `npm test`. Remove the `todo` when the bug is fixed.
 
-After any Node.js version change, native modules must be rebuilt: `npm rebuild node-pty`
+Tests need Node 22 or later. After any Node.js version change, native modules must be rebuilt: `npm rebuild node-pty`
 
 ## Architecture
 
@@ -49,7 +49,9 @@ Socket.io events:
 Two classes:
 
 - **`Server`**: Express + Socket.io setup, static file serving, HTTP/HTTPS creation, connection/authentication handling. Inherits Express application methods and Node.js EventEmitter methods via prototype copying at the bottom of the file.
-- **`Session`**: Owns one Socket.io socket and one or more `Term` instances (PTYs). Manages per-terminal lifecycle (create, destroy, resize, I/O). The session ID is derived from `socket.handshake.query.tid`, the authenticated username, or a composite of IP + user-agent (for `syncSession` mode).
+- **`Session`**: Owns one Socket.io socket and one or more `Term` instances (PTYs). Manages per-terminal lifecycle (create, destroy, resize, I/O). The session ID is `socket.handshake.query.tid` if it is 1-32 letters a-z, else the authenticated username, else random. Knowing a `tid` is enough to resume that session's logged-in terminals.
+
+Socket handlers run before any login, and an exception in one is uncaught and kills the server with everyone's terminals. Treat every argument as hostile: use `getTerm(id)`, `dimension(n)` and `ack(func)`, and wrap node-pty calls in `try`. Add a case to the "Hostile clients" tests for any new event.
 
 The `/options.js` route reads the config file at request time and serializes `conf.term` as `Terminal._opts`, then runs `applyConfig()` in the browser to apply those settings to the xterm.js `Terminal` object.
 
@@ -63,11 +65,11 @@ Config is loaded from `~/.ttyx/config.json` by default. Override with `--config 
 
 Key config options:
 - `shell` / `shellArgs` / `shellEnv`: can be functions receiving the `Session` object, allowing per-connection customization (see `bin/ttyx-server.js` for an example that passes session ID and X-Forwarded-For as shell args)
-- `syncSession`: when true, sessions survive disconnect and are resumed by matching IP + user-agent; timeout controlled by `sessionTimeout` (ms, default 10 min)
+- `syncSession`: when true, sessions survive disconnect and are resumed by matching `tid`; timeout controlled by `sessionTimeout` (ms, default 10 min)
 - `users`: map of username→password (plaintext or SHA1); empty means no auth
 - `https`: set `key`/`cert` paths (resolved relative to config dir) to enable TLS
 - `localOnly`: reject non-loopback connections at the TCP level
-- `limitPerUser` / `limitGlobal`: cap PTY counts
+- `limitPerUser` / `limitGlobal`: cap PTY counts per session / across the server
 - `static`: path to a directory served before the built-in `static/`
 
 ### Shell Wrappers (`bin/ssh-localhost*`)
@@ -94,6 +96,8 @@ Place files in `~/.ttyx/static/` (or the path set by `conf.static`) to override 
 | `static/index.html` | Default served page |
 | `static/user-example.js` | Example browser-side customization |
 | `config.json.example` | Annotated config reference |
+| `contrib/systemd/ttyx.service` | systemd unit (restarts the server if it dies) |
+| `contrib/fail2ban/` | fail2ban jail and filter for failed logins |
 
 ## Dependencies
 

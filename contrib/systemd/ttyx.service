@@ -1,0 +1,41 @@
+# systemd unit for ttyx.  Set User=, WorkingDirectory= and the node path to
+# suit the host, then, as root:
+#
+#   cp contrib/systemd/ttyx.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now ttyx
+#
+# To keep host-specific settings out of this file, use a drop-in instead
+# (systemctl edit ttyx).  For example, for a node that isn't /usr/bin/node:
+#
+#   [Service]
+#   ExecStart=
+#   ExecStart=/home/magnus/.n/bin/node bin/ttyx-server.js
+#
+# Stop any copy started another way first (e.g. screen from /etc/rc.local),
+# and stop it being started at boot.  Logs: journalctl -u ttyx
+#
+# Stopping or restarting ttyx closes every open terminal.
+
+[Unit]
+Description=ttyx web terminal
+After=network-online.target
+Wants=network-online.target
+# Never give up restarting: otherwise repeated crashes leave ttyx down.
+StartLimitIntervalSec=0
+
+[Service]
+User=magnus
+WorkingDirectory=/home/magnus/node/ttyx
+ExecStart=/usr/bin/node bin/ttyx-server.js
+Restart=always
+RestartSec=2
+
+# Must NOT be "ttyx".  That tag belongs to bin/ssh-localhost, whose lines
+# fail2ban acts on (see contrib/fail2ban/).  The server logs client-supplied
+# text, so sharing the tag could let a client forge login failures and have
+# arbitrary addresses banned.
+SyslogIdentifier=ttyx-server
+
+[Install]
+WantedBy=multi-user.target
