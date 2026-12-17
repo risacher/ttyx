@@ -24,7 +24,7 @@ npm test                                              # all tests (node:test)
 node --test-name-pattern='resumes' test/server.test.js # one test
 ```
 
-`test/server.test.js` runs a real `Server` on a random port, drives it with `socket.io-client`, and uses `/bin/sh -c 'exec cat'` as the shell instead of `ssh-localhost`. Tests with a `todo` option document known bugs: they run and report but don't fail `npm test`. Remove the `todo` when the bug is fixed.
+`test/server.test.js` runs a real `Server` on a random port, drives it with `socket.io-client`, and uses `/bin/sh -c 'exec cat'` as the shell instead of `ssh-localhost`. To document a known bug, give its test a `todo` option: it runs and reports but doesn't fail `npm test`.
 
 Tests need Node 22 or later. After any Node.js version change, native modules must be rebuilt: `npm rebuild node-pty`
 
@@ -41,7 +41,7 @@ Socket.io events:
 - `data` (bidirectional): keystrokes client→server→PTY; PTY output server→client
 - `resize` (client→server): new `{ cols, rows }` → `pty.resize()` (SIGWINCH)
 - `kill` (bidirectional): client requests teardown, or server notifies client PTY closed
-- `sync` (server→client): emitted on session resume — sends map of all live terminal states
+- `sync` (server→client): emitted on every connect — map of the session's live terminals, empty for a new session. The client marks any others it shows as closed
 - `process` (client→server): client queries the current process name for a terminal
 
 ### Server Side (`lib/ttyx.js`)
@@ -109,5 +109,6 @@ Place files in `~/.ttyx/static/` (or the path set by `conf.static`) to override 
 
 ## Known Issues
 
+- node-pty (including 1.1.0) leaks pty master fds into every shell spawned later on Linux, which exposes terminals to each other and stops shells seeing a hangup. Always spawn with `spawnShell()` and end terminals with `closeTerm()`, not `pty.spawn()` / `term.destroy()`.
 - `express.basicAuth` (used in `Server._basicAuth`) was removed in Express 4 — authentication is broken unless a custom auth function is set via `server.setAuth()`.
 - `term.rows` / `term.cols` are patched manually after `pty.spawn()` and `pty.resize()` as a workaround for a missing property in older `node-pty` versions.

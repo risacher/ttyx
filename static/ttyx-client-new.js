@@ -175,7 +175,11 @@
 
     ttyx.socket.on('sync', function(terms) {
       console.log('sync', terms);
-      // Session resumed — existing windows/tabs are intact; nothing to do.
+      // Sent on every connect, with the terms the server still has. The
+      // rest are gone, e.g. the session timed out or the server restarted.
+      Object.keys(ttyx.terms).forEach(function(id) {
+        if (!terms[id]) ttyx.terms[id].lost();
+      });
     });
 
     this.pollInterval = setInterval(function() {
@@ -592,6 +596,7 @@
       });
 
       this.onData(function(data) {
+        if (self.isLost) return;
         self.socket.emit('data', self.id, data);
       });
 
@@ -720,8 +725,18 @@
       this.emit('close');
     }
 
+    // The server no longer has this term. Keep the tab open, so that its
+    // output can still be read, but say that it's dead.
+    lost() {
+      delete ttyx.terms[this.id];
+      this.id = '';
+      this.isLost = true;
+      this.write('\r\n\x1b[0;7m[Terminal closed: this session has ended on the server]\x1b[0m\r\n');
+    }
+
     pollProcessName(func) {
       var self = this;
+      if (this.isLost) return;
       this.socket.emit('process', this.id, function(err, name) {
         if (err) return func && func(err);
         self.setProcessName(name);

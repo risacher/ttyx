@@ -3,10 +3,8 @@
 // Integration tests for lib/ttyx.js: a real Server on a random port,
 // driven through socket.io-client, with simple shells in place of
 // bin/ssh-localhost.
-//
-// Tests marked `todo` describe known bugs. They run and report, but
-// don't fail `npm test`. When a fix lands, drop the `todo` option.
 
+const fs = require('node:fs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -51,6 +49,7 @@ function stopServer(server) {
     session.clearTimeout();
     for (const term of Object.values(session.terms)) {
       try { term.destroy(); } catch (e) { /* already gone */ }
+      try { process.kill(-term.pid, 'SIGKILL'); } catch (e) { /* ditto */ }
     }
   }
   server.server.close();
@@ -68,6 +67,20 @@ function connect(t, port, tid) {
     sock.once('connect', () => resolve(sock));
     sock.once('connect_error', reject);
   });
+}
+
+// Like connect(), but also returns the 'sync' the server sends at once,
+// which is missed unless you listen before connecting.
+function connectAndSync(t, port, tid, options = {}) {
+  const sock = io(`http://127.0.0.1:${port}`, {
+    query: { tid },
+    transports: ['websocket'],
+    reconnection: false,
+    forceNew: true,
+    ...options,
+  });
+  t.after(() => sock.disconnect());
+  return waitForEvent(sock, 'sync').then(([terms]) => ({ sock, terms }));
 }
 
 function create(sock, cols = 80, rows = 24) {
@@ -209,18 +222,7 @@ test('reconnecting with the same tid resumes the session', async (t) => {
   first.disconnect();
   await sleep(100);
 
-  const synced = new Promise((resolve) => {
-    // 'sync' is emitted during the handshake, so listen before connecting.
-    const sock = io(`http://127.0.0.1:${port}`, {
-      query: { tid: 'resume' },
-      transports: ['websocket'],
-      reconnection: false,
-      forceNew: true,
-    });
-    t.after(() => sock.disconnect());
-    sock.once('sync', (terms) => resolve({ sock, terms }));
-  });
-  const { sock, terms } = await synced;
+  const { sock, terms } = await connectAndSync(t, port, 'resume');
 
   assert.ok(terms[id], 'sync lists the existing term');
   assert.ok(isAlive(pid), 'shell survived the disconnect');
@@ -247,9 +249,7 @@ test('sessionTimeout destroys the terms of an abandoned session', async (t) => {
   assert.equal(server.sessions.timeout, undefined);
 });
 
-test('after a timeout, the client is told its terms are gone', {
-  todo: 'server silently drops writes to unknown terms; the browser keeps showing dead windows',
-}, async (t) => {
+test('after a timeout, the client is told its terms are gone', async (t) => {
   const { port } = await startServer(t, {
     syncSession: true,
     sessionTimeout: 100,
@@ -260,29 +260,72 @@ test('after a timeout, the client is told its terms are gone', {
   first.disconnect();
   await sleep(400);
 
-  const sock = await connect(t, port, 'stale');
+  const { sock, terms } = await connectAndSync(t, port, 'stale');
+  assert.deepEqual(terms, {});
+
+  // And again if it writes to one regardless.
   const killed = waitForEvent(sock, 'kill', (kid) => kid === id, 1000);
   sock.emit('data', id, 'anyone there?\n');
   await killed;
 });
 
-test('closing one term ends its shell while another term is open', {
-  todo: 'node-pty 0.10.1 leaks pty master fds into later children, so the shell never sees a hangup',
+test('a resumed session uses the new client address', async (t) => {
+  const seen = [];
+  const { port } = await startServer(t, {
+    syncSession: true,
+    shellArgs: (session) => {
+      seen.push(session.req.headers['x-forwarded-for']);
+      return CAT;
+    },
+  });
+  for (const addr of ['192.0.2.1', '192.0.2.2']) {
+    const { sock } = await connectAndSync(t, port, 'moved', {
+      extraHeaders: { 'x-forwarded-for': addr },
+    });
+    await create(sock);
+  }
+  assert.deepEqual(seen, ['192.0.2.1', '192.0.2.2']);
+});
+
+// Closing a term must end its shell even while later terms are open.
+const STUBBORN_SHELLS = {
+  'ignores SIGHUP': CAT_IGNORING_HUP,
+  // As bin/ssh-localhost does while ssh runs.
+  'traps SIGHUP while waiting for a command':
+    ['-c', 'trap "exit 129" HUP; sleep 300; exit 1'],
+};
+
+for (const [name, shellArgs] of Object.entries(STUBBORN_SHELLS)) {
+  test(`closing a term ends a shell that ${name}`, async (t) => {
+    const { server, port } = await startServer(t, { shellArgs });
+    const sock = await connect(t, port, 'leak');
+    const a = await create(sock);
+    const b = await create(sock);
+    const pidA = serverTerm(server, 'leak', a.id).pid;
+    const pidB = serverTerm(server, 'leak', b.id).pid;
+    await sleep(200); // let the shells start
+
+    sock.emit('kill', a.id);
+    await roundTrip(sock, b.id);
+
+    const exited = await waitForExit(pidA);
+    if (!exited) process.kill(-pidA, 'SIGKILL'); // don't leave it behind
+    assert.ok(exited, `shell ${pidA} should have exited`);
+    assert.ok(isAlive(pidB), 'the other shell is untouched');
+  });
+}
+
+test('a shell gets no handles on other terminals', {
+  skip: !fs.existsSync('/proc/self/fd') && 'needs /proc',
 }, async (t) => {
-  const { server, port } = await startServer(t, { shellArgs: CAT_IGNORING_HUP });
-  const sock = await connect(t, port, 'leak');
-  const a = await create(sock);
-  const b = await create(sock);
-  const pidA = serverTerm(server, 'leak', a.id).pid;
-  const pidB = serverTerm(server, 'leak', b.id).pid;
-
-  sock.emit('kill', a.id);
-  await roundTrip(sock, b.id);
-
-  const exited = await waitForExit(pidA);
-  if (!exited) process.kill(pidA, 'SIGKILL'); // don't leave it behind
-  assert.ok(exited, `shell ${pidA} should have exited`);
-  assert.ok(isAlive(pidB), 'the other shell is untouched');
+  const { server, port } = await startServer(t);
+  const sock = await connect(t, port, 'fds');
+  await create(sock);
+  const { id } = await create(sock);
+  const { pid } = serverTerm(server, 'fds', id);
+  const isCat = () => fs.readFileSync(`/proc/${pid}/comm`, 'utf8') === 'cat\n';
+  assert.ok(await waitUntil(isCat), 'the shell starts, with its own pid');
+  assert.deepEqual(fs.readdirSync(`/proc/${pid}/fd`), ['0', '1', '2']);
 });
 
 // ─── Hostile clients ─────────────────────────────────────────────────────────
