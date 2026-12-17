@@ -17,7 +17,14 @@ node bin/ttyx-server.js --daemonize
 node bin/ttyx-server.js --kill
 ```
 
-There is no build step. No tests exist yet (`npm test` exits 1).
+There is no build step.
+
+```bash
+npm test                                              # all tests (node:test)
+node --test-name-pattern='resumes' test/server.test.js # one test
+```
+
+`test/server.test.js` runs a real `Server` on a random port, drives it with `socket.io-client`, and uses `/bin/sh -c 'exec cat'` as the shell instead of `ssh-localhost`. Tests with a `todo` option document known bugs: they run and report but don't fail `npm test`. Remove the `todo` when the bug is fixed.
 
 After any Node.js version change, native modules must be rebuilt: `npm rebuild node-pty`
 

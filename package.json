@@ -23,7 +23,7 @@
     "ttyx"
   ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test 'test/**/*.test.js'"
   },
   "author": "Dan Risacher, dan@risacher.org",
   "license": "MIT",
@@ -38,6 +38,9 @@
     "socket.io": "^4.5.1"
   },
   "engines": {
-    "node": ">= 0.8.0"
+    "node": ">= 20"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }
